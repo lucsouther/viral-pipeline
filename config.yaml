@@ -1,0 +1,43 @@
+# Viral Content Discovery Pipeline — tunable config (version-controlled).
+# Secrets do NOT live here; they go in .env. See .env.example.
+
+# Niche keywords drive relevance scoring: relevance = fraction of these matched in a
+# post's caption + hashtags (0..1). REPLACE these placeholders with your real niche
+# terms before running the scorer (milestone M6) — placeholders make relevance noise.
+niche_keywords:
+  - ai
+  - startup
+  - tech
+  - devops
+  - software
+  - coding
+  - saas
+  - engineering
+
+instagram:
+  hashtags: ["AIStartup", "Startup", "Devops", "softwareengineering"]          # e.g. ["coffeeart", "latteart"]
+  profiles: []          # e.g. ["nytimes"]
+  results_limit: 50     # keep tiny (2) during development
+  days_back: 7
+
+tiktok:
+  hashtags: ["AIStartup", "Startup", "Devops", "softwareengineering"]
+  profiles: []
+  search_terms: []
+  results_limit: 50     # keep tiny (2) during development
+  days_back: 7
+
+scoring:
+  weights:
+    vpf: 0.35           # views per follower (outlier signal)
+    velocity: 0.35      # engagement per hour since posting
+    recency: 0.15       # time-decay weight
+    relevance: 0.15     # niche keyword match
+  half_life_hours: 48   # recency_weight = exp(-hours_since_posted / half_life_hours)
+  min_relevance: 0.1    # rows below this relevance are excluded from the digest
+  normalization: minmax # batch-relative normalization: "minmax" (v1 default) or "zscore"
+
+digest:
+  top_n: 20             # rows in the CSV/HTML report
+  slack_top_n: 5        # how many top picks to post to Slack (kept small on purpose)
+  output_dir: out       # gitignored; CSV + HTML land here

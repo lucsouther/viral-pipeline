@@ -1,0 +1,11 @@
+# Viral Content Discovery Pipeline — pinned dependencies (Python 3.13)
+# Re-pin with `pip freeze` if you upgrade. Keep this list lean.
+
+apify-client>=1.7,<2        # official Apify API client (start runs, poll, fetch datasets)
+pandas>=2.2,<3              # batch scoring math
+PyYAML>=6.0,<7              # config.yaml parsing
+python-dotenv>=1.0,<2       # load secrets from .env
+SQLAlchemy>=2.0,<3          # storage layer (SQLite default, Postgres-swappable)
+requests>=2.31,<3           # Slack webhook (deferred) + misc HTTP
+tenacity>=8.2,<10           # retry/backoff for Apify 5xx/429
+Jinja2>=3.1,<4              # HTML digest rendering

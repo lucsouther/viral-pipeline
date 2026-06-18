@@ -1,0 +1,52 @@
+name: viral-pipeline
+
+# Scheduled + manual runs of the pipeline (plan.md §9).
+on:
+  schedule:
+    - cron: "0 8 * * *"   # daily at 08:00 UTC (cron is always UTC)
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "results_limit per platform (leave blank to use config.yaml; set 2 for a cheap dry run)"
+        required: false
+        default: ""
+
+# NOTE: SQLite (viral.db) is EPHEMERAL on Actions — each run starts with an empty DB, so
+# cross-run dedup and historical baselines do NOT persist. That's acceptable for v1 (the
+# digest is per-run). To get persistence, set the DATABASE_URL secret to an external
+# Postgres/Supabase connection string — the code already supports it with no changes.
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run pipeline
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}        # optional; blank -> local SQLite
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}  # optional; blank -> files only
+        run: |
+          if [ -n "${{ github.event.inputs.limit }}" ]; then
+            python run.py --limit "${{ github.event.inputs.limit }}"
+          else
+            python run.py
+          fi
+
+      - name: Upload digest artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ github.run_id }}
+          path: out/
+          if-no-files-found: ignore

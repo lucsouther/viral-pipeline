@@ -1,0 +1,26 @@
+# Secrets — never commit
+.env
+
+# Databases — local SQLite is ephemeral working state
+*.db
+
+# Pipeline outputs (digests)
+out/
+
+# Captured real scraped data used as local test fixtures (contains public-user data;
+# keep out of version control). Regenerate via pipeline.collector.
+tests/fixtures/*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# OS / editor
+.DS_Store
+
+# Claude Code tooling/session state
+.claude/
