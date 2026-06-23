@@ -15,29 +15,41 @@ niche_keywords:
   - engineering
 
 instagram:
-  hashtags: ["AIStartup", "Startup", "Devops", "softwareengineering"]          # e.g. ["coffeeart", "latteart"]
+  # Specific, intent-revealing tags beat broad ones (#startup/#tech) which attract off-topic
+  # reach-grabbers. Edit to match your exact niche.
+  hashtags: ["buildinpublic", "indiehackers", "saas", "startuptips", "techstartup", "codingtips", "aitools"]
   profiles: []          # e.g. ["nytimes"]
-  results_limit: 50     # keep tiny (2) during development
-  days_back: 7
+  results_limit: 50     # bigger pool so the stricter success/relevance filters still fill the digest
+  days_back: 14
 
 tiktok:
-  hashtags: ["AIStartup", "Startup", "Devops", "softwareengineering"]
+  hashtags: ["buildinpublic", "indiehackers", "saas", "startuptips", "techtok", "codingtips", "aitools"]
   profiles: []
-  search_terms: []
-  results_limit: 50     # keep tiny (2) during development
-  days_back: 7
+  # search_terms surface content actually ABOUT the phrase (more precise than hashtags).
+  search_terms: ["build in public", "saas founder", "indie hacker", "ai tools", "startup tips", "coding tutorial"]
+  results_limit: 50     # bigger pool so the stricter success/relevance filters still fill the digest
+  days_back: 14
 
 scoring:
+  # composite = virality * relevance, where virality = weighted avg of these 4 signals
+  # (over those a post actually has). relevance multiplies (not a weight); recency is the
+  # window gate + a posted_at tiebreaker (not a weight).
   weights:
-    vpf: 0.35           # views per follower (outlier signal)
-    velocity: 0.35      # engagement per hour since posting
-    recency: 0.15       # time-decay weight
-    relevance: 0.15     # niche keyword match
-  half_life_hours: 48   # recency_weight = exp(-hours_since_posted / half_life_hours)
-  min_relevance: 0.1    # rows below this relevance are excluded from the digest
-  normalization: minmax # batch-relative normalization: "minmax" (v1 default) or "zscore"
+    reach: 0.35                  # reach_rate: views/follower/day (breakout speed)
+    shareability: 0.30           # (shares + saves) / views
+    engagement_velocity: 0.18    # engagement / hour
+    engagement_rate: 0.17        # engagement / views
+  half_life_hours: 48      # recency_weight = exp(-hours/half_life) — stored for display only
+  min_relevance: 0.1       # baseline fit floor; min_keyword_matches usually sets the real bar
+  min_keyword_matches: 2   # a post must match at least this many niche_keywords to qualify
+  min_engagement: 50       # success floor: likes+comments+shares+saves >= this ...
+  min_views: 1000          # ... OR (TikTok) views >= this. Drops 0-engagement/bot posts.
+  normalization: minmax    # batch-relative normalization: "minmax" (v1 default) or "zscore"
 
 digest:
   top_n: 20             # rows in the CSV/HTML report
   slack_top_n: 5        # how many top picks to post to Slack (kept small on purpose)
+  window_days: 14       # recency gate: only posts from the last N days in the main list
+  sleeper_count: 3      # older standouts to surface in the "Sleeper picks" lane
+  sleeper_min_reach: 10 # min lifetime views/follower for a sleeper to qualify
   output_dir: out       # gitignored; CSV + HTML land here

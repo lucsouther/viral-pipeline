@@ -29,8 +29,10 @@ def run(
     results_limit: int | None = None,
     cfg: Any | None = None,
     engine: Any | None = None,
+    now: Any | None = None,
 ) -> dict[str, Any]:
-    """Execute the pipeline. cfg/engine are injectable for testing; defaults load from disk."""
+    """Execute the pipeline. cfg/engine/now are injectable for testing; defaults load from
+    disk / use the current time. `now` anchors scoring + the digest recency window."""
     cfg = cfg or load_config()
     engine = engine or make_engine(cfg.database_url)
     platforms = platforms or list(ACTOR_IDS.keys())
@@ -53,13 +55,14 @@ def run(
     stored = upsert_posts(rows, engine)
     logger.info("Upserted %d row(s); DB total now %d", stored, count_posts(engine))
 
-    scores = score_and_store(engine, cfg)
+    scores = score_and_store(engine, cfg, now=now)
     top_score = max((s["composite_score"] for s in scores), default=0.0)
     logger.info("Scored %d row(s); top composite=%.3f", len(scores), top_score)
 
-    digest = build_digest(engine, cfg)
-    logger.info("Digest: %d row(s) -> %s | %s (slack=%s)",
-                digest["rows"], digest["csv"], digest["html"], digest["slack_posted"])
+    digest = build_digest(engine, cfg, now=now)
+    for plat, d in digest["platforms"].items():
+        logger.info("Digest[%s]: %d recent + %d sleeper (slack=%s) -> %s",
+                    plat, d["rows"], d["sleepers"], d["slack_posted"], d["html"])
 
     return {"collected": total_raw, "stored": stored, "scored": len(scores), "digest": digest}
 

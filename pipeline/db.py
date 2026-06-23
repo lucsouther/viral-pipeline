@@ -29,7 +29,10 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     func,
+    inspect,
+    or_,
     select,
+    text,
     update,
 )
 from sqlalchemy.engine import Engine
@@ -68,9 +71,12 @@ class Post(Base):
     saves: Mapped[int | None] = mapped_column(Integer)
     raw: Mapped[dict | None] = mapped_column(JSON)
 
-    # --- score columns, filled by M6 (nullable until then) ---
-    views_per_follower: Mapped[float | None] = mapped_column(Float)
-    velocity: Mapped[float | None] = mapped_column(Float)
+    # --- score columns, filled by the scorer (nullable until then) ---
+    views_per_follower: Mapped[float | None] = mapped_column(Float)  # lifetime ratio (display/sleeper)
+    reach_rate: Mapped[float | None] = mapped_column(Float)          # views/follower/day
+    velocity: Mapped[float | None] = mapped_column(Float)            # engagement/hour
+    engagement_rate: Mapped[float | None] = mapped_column(Float)     # engagement/views
+    shareability: Mapped[float | None] = mapped_column(Float)        # (shares+saves)/views
     recency_weight: Mapped[float | None] = mapped_column(Float)
     relevance: Mapped[float | None] = mapped_column(Float)
     composite_score: Mapped[float | None] = mapped_column(Float)
@@ -84,7 +90,12 @@ _CONTENT_FIELDS: tuple[str, ...] = (
     "posted_at", "scraped_at", "views", "likes", "comments", "shares", "saves", "raw",
 )
 _DATETIME_FIELDS = ("posted_at", "scraped_at", "scored_at")
-_SCORE_FIELDS = ("views_per_follower", "velocity", "recency_weight", "relevance", "composite_score")
+_SCORE_FIELDS = (
+    "views_per_follower", "reach_rate", "velocity", "engagement_rate",
+    "shareability", "recency_weight", "relevance", "composite_score",
+)
+# Score columns added after v1 — back-filled onto an existing table by _ensure_columns().
+_ADDED_SCORE_COLUMNS = ("reach_rate", "engagement_rate", "shareability")
 
 
 # --------------------------------------------------------------------------------------
@@ -92,13 +103,32 @@ _SCORE_FIELDS = ("views_per_follower", "velocity", "recency_weight", "relevance"
 # --------------------------------------------------------------------------------------
 
 def make_engine(database_url: str | None = None, create: bool = True) -> Engine:
-    """Create an engine (DATABASE_URL default from config) and ensure tables exist."""
+    """Create an engine (DATABASE_URL default from config) and ensure tables/columns exist."""
     if database_url is None:
         database_url = load_config().database_url
     engine = create_engine(database_url)
     if create:
         Base.metadata.create_all(engine)
+        _ensure_columns(engine)
     return engine
+
+
+def _ensure_columns(engine: Engine) -> None:
+    """Idempotent additive migration: ADD COLUMN for score columns introduced after v1.
+
+    create_all() never ALTERs an existing table, so a pre-existing local viral.db would be
+    missing the newer score columns. Cloud SQLite is recreated each run, so this is a no-op
+    there. Only handles additive nullable FLOAT columns."""
+    insp = inspect(engine)
+    if "posts" not in insp.get_table_names():
+        return
+    existing = {c["name"] for c in insp.get_columns("posts")}
+    missing = [c for c in _ADDED_SCORE_COLUMNS if c not in existing]
+    if not missing:
+        return
+    with engine.begin() as conn:
+        for col in missing:
+            conn.execute(text(f"ALTER TABLE posts ADD COLUMN {col} FLOAT"))
 
 
 # --------------------------------------------------------------------------------------
@@ -117,6 +147,11 @@ def _as_aware_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _resolve_now(now: datetime | None) -> datetime:
+    now = now or datetime.now(timezone.utc)
+    return now if now.tzinfo else now.replace(tzinfo=timezone.utc)
 
 
 # --------------------------------------------------------------------------------------
@@ -216,20 +251,73 @@ def _post_to_dict(p: Post) -> dict[str, Any]:
     return d
 
 
+def _engagement_expr():
+    """SQL expression for total engagement = likes + comments + shares + saves (nulls→0)."""
+    return (
+        func.coalesce(Post.likes, 0)
+        + func.coalesce(Post.comments, 0)
+        + func.coalesce(Post.shares, 0)
+        + func.coalesce(Post.saves, 0)
+    )
+
+
 def top_posts(
     engine: Engine,
     top_n: int = 20,
-    days: int | None = None,
+    posted_within_days: int | None = None,
     min_relevance: float = 0.0,
+    min_engagement: int = 0,
+    min_views: int = 0,
+    platform: str | None = None,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Top N scored posts by composite_score desc, within `days`, relevance ≥ threshold."""
+    """Top N scored posts by composite_score desc (posted_at desc as tiebreaker), posted
+    within `posted_within_days` (recency gate on posted_at), relevance ≥ threshold, and
+    clearing the success floor: engagement ≥ min_engagement OR views ≥ min_views. Pass
+    `platform` to restrict to one platform (for per-platform digests). `now` (default current
+    UTC) anchors the window so callers/tests can pin the "as of" time."""
     stmt = select(Post).where(Post.composite_score.is_not(None))
+    if platform:
+        stmt = stmt.where(Post.platform == platform)
     if min_relevance:
         stmt = stmt.where(Post.relevance >= min_relevance)
-    if days is not None:
-        cutoff = _to_naive_utc(datetime.now(timezone.utc) - timedelta(days=days))
-        stmt = stmt.where(Post.scraped_at >= cutoff)
-    stmt = stmt.order_by(Post.composite_score.desc()).limit(top_n)
+    if posted_within_days is not None:
+        cutoff = _to_naive_utc(_resolve_now(now) - timedelta(days=posted_within_days))
+        stmt = stmt.where(Post.posted_at.is_not(None), Post.posted_at >= cutoff)
+    if min_engagement or min_views:
+        conds = []
+        if min_engagement:
+            conds.append(_engagement_expr() >= min_engagement)
+        if min_views:
+            conds.append(Post.views >= min_views)  # NULL views fail this in SQL (TikTok only)
+        stmt = stmt.where(or_(*conds))
+    stmt = stmt.order_by(Post.composite_score.desc(), Post.posted_at.desc()).limit(top_n)
+    with Session(engine) as session:
+        return [_post_to_dict(p) for p in session.execute(stmt).scalars().all()]
+
+
+def sleeper_posts(
+    engine: Engine,
+    older_than_days: int,
+    limit: int = 3,
+    min_reach: float = 10.0,
+    platform: str | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Older standouts: posts OLDER than the recency window with exceptional lifetime
+    views_per_follower (≥ min_reach), ranked by that ratio. Surfaces evergreen outliers the
+    main (recent-only) list gates out, so genuine standouts aren't missed. Pass `platform`
+    to restrict to one platform."""
+    cutoff = _to_naive_utc(_resolve_now(now) - timedelta(days=older_than_days))
+    conds = [
+        Post.posted_at.is_not(None),
+        Post.posted_at < cutoff,
+        Post.views_per_follower.is_not(None),
+        Post.views_per_follower >= min_reach,
+    ]
+    if platform:
+        conds.append(Post.platform == platform)
+    stmt = select(Post).where(*conds).order_by(Post.views_per_follower.desc()).limit(limit)
     with Session(engine) as session:
         return [_post_to_dict(p) for p in session.execute(stmt).scalars().all()]
 

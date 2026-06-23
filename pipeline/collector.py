@@ -56,12 +56,17 @@ def build_instagram_input(cfg: Config, results_limit: int | None = None) -> dict
     for tag in ig.get("hashtags") or []:
         direct_urls.append(f"https://www.instagram.com/explore/tags/{str(tag).lstrip('#')}/")
 
-    return {
+    run_input: dict[str, Any] = {
         "directUrls": direct_urls,
         "resultsType": "posts",
         "resultsLimit": limit,
         "addParentData": False,
     }
+    # Best-effort recency filter (the digest applies the hard gate regardless).
+    days_back = ig.get("days_back")
+    if days_back:
+        run_input["onlyPostsNewerThan"] = f"{int(days_back)} days"
+    return run_input
 
 
 def build_tiktok_input(cfg: Config, results_limit: int | None = None) -> dict[str, Any]:
@@ -89,6 +94,9 @@ def build_tiktok_input(cfg: Config, results_limit: int | None = None) -> dict[st
         run_input["profiles"] = profiles
     if searches:
         run_input["searchQueries"] = searches
+    # NOTE: we deliberately do NOT set oldestPostDateUnified — it's a *charged* Apify
+    # feature and is unreliable for hashtag scraping anyway. The digest's post-collection
+    # gate on posted_at is the real (and free) guarantee against stale results.
     return run_input
 
 

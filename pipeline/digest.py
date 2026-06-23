@@ -16,20 +16,34 @@ from typing import Any
 import requests
 from jinja2 import Template
 
-from pipeline.db import top_posts
+from pipeline.db import sleeper_posts, top_posts
 
 logger = logging.getLogger(__name__)
 
-# CSV/HTML column order (label -> key in the display row).
+# Per-platform digest metadata: (display label, Slack emoji). Drives the split digests.
+PLATFORM_META: dict[str, tuple[str, str]] = {
+    "tiktok": ("TikTok", "🎵"),
+    "instagram": ("Instagram", "📸"),
+}
+
+# CSV column order (label -> key in the display row). The CSV is the full breakdown.
 _COLUMNS: list[tuple[str, str]] = [
     ("rank", "rank"),
+    ("hook", "hook"),
     ("handle", "handle"),
     ("platform", "platform"),
+    ("posted_at", "posted_at"),
+    ("age_days", "age_days"),
     ("score", "score"),
+    ("reach_rate", "reach_rate"),
+    ("shareability", "shareability"),
+    ("engagement_velocity", "velocity"),
+    ("engagement_rate", "engagement_rate"),
     ("views_per_follower", "views_per_follower"),
-    ("velocity", "velocity"),
-    ("views", "views"),
     ("relevance", "relevance"),
+    ("recency", "recency"),
+    ("views", "views"),
+    ("engagement", "engagement"),
     ("sound", "sound"),
     ("url", "url"),
     ("caption", "caption"),
@@ -40,57 +54,124 @@ _HTML_TEMPLATE = Template(
 <html><head><meta charset="utf-8"><title>Viral digest {{ stamp }}</title>
 <style>
  body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:24px;color:#1a1a1a}
- h1{font-size:20px} .meta{color:#666;font-size:13px;margin-bottom:16px}
+ h1{font-size:20px} h2{font-size:16px;margin-top:28px} .meta{color:#666;font-size:13px;margin-bottom:12px}
  table{border-collapse:collapse;width:100%;font-size:13px}
  th,td{border:1px solid #e0e0e0;padding:6px 8px;text-align:left;vertical-align:top}
  th{background:#fafafa} tr:nth-child(even){background:#fcfcfc}
- .num{text-align:right;font-variant-numeric:tabular-nums} .cap{max-width:420px;color:#333}
+ .num{text-align:right;font-variant-numeric:tabular-nums}
+ .hook{max-width:380px;font-weight:600;color:#111}
 </style></head><body>
-<h1>Viral content digest</h1>
-<div class="meta">{{ stamp }} · {{ rows|length }} posts · ranked by composite score</div>
+<h1>{{ title }}</h1>
+<div class="meta">{{ stamp }} · {{ rows|length }} recent posts (last {{ window_days }}d) · ranked by composite virality</div>
 <table><thead><tr>
- <th class="num">#</th><th>handle</th><th>platform</th><th class="num">score</th>
- <th class="num">views/follower</th><th class="num">velocity</th><th class="num">views</th>
- <th class="num">relevance</th><th>sound</th><th>link</th><th>caption</th>
+ <th class="num">#</th><th>hook</th><th>handle</th><th>plat</th><th class="num">age</th>
+ <th class="num">score</th><th class="num">reach/day</th><th class="num">shares</th>
+ <th class="num">vel/hr</th><th class="num">eng</th><th class="num">rel</th><th>sound</th><th>link</th>
 </tr></thead><tbody>
 {% for r in rows %}<tr>
- <td class="num">{{ r.rank }}</td><td>{{ r.handle }}</td><td>{{ r.platform }}</td>
+ <td class="num">{{ r.rank }}</td>
+ <td class="hook">{{ r.hook }}</td>
+ <td>{{ r.handle }}</td><td>{{ r.platform }}</td>
+ <td class="num">{{ r.age_days if r.age_days is not none else "?" }}d</td>
  <td class="num">{{ "%.3f"|format(r.score) }}</td>
- <td class="num">{{ "%.2f"|format(r.views_per_follower) if r.views_per_follower is not none else "—" }}</td>
- <td class="num">{{ "%.1f"|format(r.velocity) if r.velocity is not none else "—" }}</td>
- <td class="num">{{ "{:,}".format(r.views) if r.views is not none else "—" }}</td>
+ <td class="num">{{ "%.1f"|format(r.reach_rate) if r.reach_rate is not none else "—" }}</td>
+ <td class="num">{{ "%.1f%%"|format(r.shareability * 100) if r.shareability is not none else "—" }}</td>
+ <td class="num">{{ "%.0f"|format(r.velocity) if r.velocity is not none else "—" }}</td>
+ <td class="num">{{ "%.1f%%"|format(r.engagement_rate * 100) if r.engagement_rate is not none else "—" }}</td>
  <td class="num">{{ "%.2f"|format(r.relevance) }}</td>
  <td>{{ r.sound }}</td>
  <td>{% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">link</a>{% endif %}</td>
- <td class="cap">{{ r.caption }}</td>
 </tr>{% endfor %}
 </tbody></table>
-{% if not rows %}<p><em>No scored posts matched the digest criteria.</em></p>{% endif %}
+{% if not rows %}<p><em>No recent posts matched the digest criteria.</em></p>{% endif %}
+{% if sleepers %}
+<h2>💤 Sleeper picks — older standouts</h2>
+<div class="meta">Exceptional all-time reach, posted more than {{ window_days }} days ago — not recent, but worth studying.</div>
+<table><thead><tr>
+ <th>hook</th><th>handle</th><th>plat</th><th class="num">posted</th><th class="num">views/follower</th><th>link</th>
+</tr></thead><tbody>
+{% for r in sleepers %}<tr>
+ <td class="hook">{{ r.hook }}</td><td>{{ r.handle }}</td><td>{{ r.platform }}</td>
+ <td class="num">{{ r.posted_at }}</td>
+ <td class="num">{{ "%.1f"|format(r.views_per_follower) if r.views_per_follower is not none else "—" }}×</td>
+ <td>{% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener">link</a>{% endif %}</td>
+</tr>{% endfor %}
+</tbody></table>
+{% endif %}
 </body></html>
 """,
     autoescape=True,
 )
 
 
-def _caption_snippet(caption: Any, limit: int = 160) -> str:
-    if not caption:
-        return ""
-    flat = " ".join(str(caption).split())
+def _clip(text: Any, limit: int) -> str:
+    flat = " ".join(str(text or "").split())
     return flat[:limit] + ("…" if len(flat) > limit else "")
 
 
-def _display_row(row: dict[str, Any], rank: int) -> dict[str, Any]:
-    vpf = row.get("views_per_follower")
-    vel = row.get("velocity")
+def _caption_snippet(caption: Any, limit: int = 200) -> str:
+    return _clip(caption, limit)
+
+
+def _hook(caption: Any, limit: int = 90) -> str:
+    """The opening line/sentence of the caption — what you'd study and adapt."""
+    if not caption:
+        return ""
+    first = str(caption).strip().splitlines()[0]
+    return _clip(first, limit)
+
+
+def _human(n: Any) -> str:
+    """Compact human number: 12345 -> '12.3k', 2_100_000 -> '2.1m'."""
+    if n is None:
+        return "—"
+    n = float(n)
+    if abs(n) >= 1e6:
+        return f"{n / 1e6:.1f}m"
+    if abs(n) >= 1e3:
+        return f"{n / 1e3:.1f}k"
+    return f"{int(n)}"
+
+
+def _why(d: dict[str, Any]) -> str:
+    """Compact 'why it's here' — leads with raw success (engagement), then top signals."""
+    parts: list[str] = [f"👍 {_human(d.get('engagement'))}"]
+    if d.get("reach_rate") is not None:
+        parts.append(f"reach {d['reach_rate']:.1f}×/day")
+    if d.get("shareability") is not None:
+        parts.append(f"shares {d['shareability'] * 100:.1f}%")
+    if d.get("velocity") is not None:
+        parts.append(f"vel {d['velocity']:.0f}/hr")
+    parts.append(f"rel {d['relevance']:.2f}")
+    return " · ".join(parts[:4])
+
+
+def _num(v: Any, ndigits: int) -> float | None:
+    return None if v is None else round(float(v), ndigits)
+
+
+def _display_row(row: dict[str, Any], rank: int, now: datetime) -> dict[str, Any]:
+    posted_at = row.get("posted_at")
+    age_days = (now - posted_at).days if posted_at is not None else None
+    engagement = (row.get("likes") or 0) + (row.get("comments") or 0) \
+        + (row.get("shares") or 0) + (row.get("saves") or 0)
     return {
         "rank": rank,
+        "hook": _hook(row.get("caption")),
         "handle": row.get("author_handle") or "",
         "platform": row.get("platform") or "",
         "score": float(row.get("composite_score") or 0.0),
-        "views_per_follower": None if vpf is None else round(float(vpf), 2),
-        "velocity": None if vel is None else round(float(vel), 1),
-        "views": row.get("views"),
+        "engagement": engagement,
+        "posted_at": posted_at.strftime("%Y-%m-%d") if posted_at is not None else "",
+        "age_days": age_days,
+        "reach_rate": _num(row.get("reach_rate"), 2),
+        "shareability": _num(row.get("shareability"), 4),
+        "velocity": _num(row.get("velocity"), 1),
+        "engagement_rate": _num(row.get("engagement_rate"), 4),
+        "views_per_follower": _num(row.get("views_per_follower"), 2),
         "relevance": float(row.get("relevance") or 0.0),
+        "recency": _num(row.get("recency_weight"), 3),
+        "views": row.get("views"),
         "sound": row.get("sound_name") or "",
         "url": row.get("url") or "",
         "caption": _caption_snippet(row.get("caption")),
@@ -105,28 +186,44 @@ def _write_csv(display_rows: list[dict[str, Any]], path: Path) -> None:
             writer.writerow([r.get(key, "") for _, key in _COLUMNS])
 
 
-def slack_message(display_rows: list[dict[str, Any]], slack_top_n: int, total: int) -> str:
-    """Compact Slack text: a headline + one line per top pick. Posts with a real
-    views/follower number show it (the outlier signal); others fall back to the score."""
+def slack_message(
+    display_rows: list[dict[str, Any]],
+    slack_top_n: int,
+    total: int,
+    window_days: int,
+    title: str,
+    emoji: str = "🔥",
+) -> str:
+    """Compact, single-platform Slack text: a titled headline + a hook-led one-liner per
+    pick (hook + age + score + why + link). One message per platform."""
     shown = display_rows[:slack_top_n]
-    lines = [f"🔥 *Viral digest* — top {len(shown)} of {total}", ""]
+    lines = [f"{emoji} *{title}* — top {len(shown)} of {total} (last {window_days}d)", ""]
     for r in shown:
-        if r["views_per_follower"] is not None:
-            metric = f"{r['views_per_follower']:.1f}× v/f"
-        else:
-            metric = f"score {r['score']:.2f}"
+        hook = _clip(r["hook"] or r["handle"], 60)
+        age = f"{r['age_days']}d" if r["age_days"] is not None else "?"
         link = r["url"] or ""
-        lines.append(f"{r['rank']}. {r['handle']} ({r['platform']}) · {metric} · {link}")
+        lines.append(
+            f'{r["rank"]}. 🪝 "{hook}" — @{r["handle"]} ({age}) · '
+            f'{r["score"]:.2f} · {_why(r)} · {link}'
+        )
     remaining = total - len(shown)
     if remaining > 0:
-        lines += ["", f"_…and {remaining} more · full report in out/_"]
+        lines.append(f"_…and {remaining} more in the full report_")
     return "\n".join(lines)
 
 
-def _post_slack(display_rows: list[dict[str, Any]], webhook_url: str, slack_top_n: int, total: int) -> None:
+def _post_slack(
+    display_rows: list[dict[str, Any]],
+    webhook_url: str,
+    slack_top_n: int,
+    total: int,
+    window_days: int,
+    title: str,
+    emoji: str,
+) -> None:
     # unfurl_*: false keeps the message small — links stay as plain text, no preview cards.
     payload = {
-        "text": slack_message(display_rows, slack_top_n, total),
+        "text": slack_message(display_rows, slack_top_n, total, window_days, title, emoji),
         "unfurl_links": False,
         "unfurl_media": False,
     }
@@ -135,37 +232,79 @@ def _post_slack(display_rows: list[dict[str, Any]], webhook_url: str, slack_top_
 
 
 def build_digest(engine, cfg, now: datetime | None = None) -> dict[str, Any]:
-    """Write CSV + HTML digests (and optionally post to Slack). Returns a summary dict."""
+    """Build a SEPARATE digest per platform (TikTok, Instagram): per-platform CSV + HTML,
+    and one Slack message each (top `slack_top_n` most viral). Splitting keeps each platform
+    ranked on its own terms — useful while Instagram hashtag data is low-quality.
+
+    Returns {"platforms": {platform: {rows, sleepers, csv, html, slack_posted}}}."""
     dcfg = cfg.digest
+    scoring = cfg.scoring
     top_n = int(dcfg.get("top_n", 20))
     slack_top_n = int(dcfg.get("slack_top_n", 5))
-    min_relevance = float(cfg.scoring.get("min_relevance", 0.0) or 0.0)
+    window_days = int(dcfg.get("window_days", 14))
+    sleeper_count = int(dcfg.get("sleeper_count", 3))
+    sleeper_min_reach = float(dcfg.get("sleeper_min_reach", 10))
+
+    # Fit gate: require ≥ min_keyword_matches (as a relevance fraction over the current
+    # keyword count) AND at least min_relevance.
+    min_relevance = float(scoring.get("min_relevance", 0.0) or 0.0)
+    min_matches = int(scoring.get("min_keyword_matches", 0) or 0)
+    n_keywords = max(len(cfg.niche_keywords), 1)
+    if min_matches:
+        min_relevance = max(min_relevance, min_matches / n_keywords)
+    # Success floor.
+    min_engagement = int(scoring.get("min_engagement", 0) or 0)
+    min_views = int(scoring.get("min_views", 0) or 0)
+
     out_dir = Path(dcfg.get("output_dir", "out"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    rows = top_posts(engine, top_n=top_n, min_relevance=min_relevance)
-    display_rows = [_display_row(r, i + 1) for i, r in enumerate(rows)]
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    stamp = now_dt.strftime("%Y%m%d_%H%M%S")
 
-    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%d_%H%M%S")
-    csv_path = out_dir / f"digest_{stamp}.csv"
-    html_path = out_dir / f"digest_{stamp}.html"
+    platforms = dcfg.get("platforms") or ["tiktok", "instagram"]
+    out: dict[str, Any] = {}
 
-    _write_csv(display_rows, csv_path)
-    html_path.write_text(_HTML_TEMPLATE.render(rows=display_rows, stamp=stamp), encoding="utf-8")
-    logger.info("Digest: %d post(s) -> %s, %s", len(display_rows), csv_path, html_path)
+    for platform in platforms:
+        label, emoji = PLATFORM_META.get(platform, (platform.title(), "🔥"))
 
-    slack_posted = False
-    if cfg.slack_webhook_url and display_rows:
-        try:
-            _post_slack(display_rows, cfg.slack_webhook_url, slack_top_n, len(display_rows))
-            slack_posted = True
-            logger.info("Digest: posted top %d to Slack", min(slack_top_n, len(display_rows)))
-        except Exception as exc:  # noqa: BLE001 - Slack is best-effort, never fatal
-            logger.error("Slack post failed (continuing): %s", exc)
+        rows = top_posts(engine, top_n=top_n, posted_within_days=window_days,
+                         min_relevance=min_relevance, min_engagement=min_engagement,
+                         min_views=min_views, platform=platform, now=now_dt)
+        display_rows = [_display_row(r, i + 1, now_dt) for i, r in enumerate(rows)]
 
-    return {
-        "rows": len(display_rows),
-        "csv": str(csv_path),
-        "html": str(html_path),
-        "slack_posted": slack_posted,
-    }
+        sleeper_raw = sleeper_posts(engine, older_than_days=window_days, limit=sleeper_count,
+                                    min_reach=sleeper_min_reach, platform=platform, now=now_dt)
+        sleepers = [_display_row(r, i + 1, now_dt) for i, r in enumerate(sleeper_raw)]
+
+        csv_path = out_dir / f"digest_{platform}_{stamp}.csv"
+        html_path = out_dir / f"digest_{platform}_{stamp}.html"
+        _write_csv(display_rows, csv_path)
+        html_path.write_text(
+            _HTML_TEMPLATE.render(rows=display_rows, sleepers=sleepers, stamp=stamp,
+                                  window_days=window_days, title=f"{label} — viral digest"),
+            encoding="utf-8",
+        )
+
+        slack_posted = False
+        if cfg.slack_webhook_url and display_rows:
+            try:
+                _post_slack(display_rows, cfg.slack_webhook_url, slack_top_n, len(display_rows),
+                            window_days, f"{label} — most viral", emoji)
+                slack_posted = True
+            except Exception as exc:  # noqa: BLE001 - Slack is best-effort, never fatal
+                logger.error("Slack post failed for %s (continuing): %s", platform, exc)
+
+        logger.info("Digest[%s]: %d recent + %d sleeper -> %s, %s (slack=%s)",
+                    platform, len(display_rows), len(sleepers), csv_path, html_path, slack_posted)
+        out[platform] = {
+            "rows": len(display_rows),
+            "sleepers": len(sleepers),
+            "csv": str(csv_path),
+            "html": str(html_path),
+            "slack_posted": slack_posted,
+        }
+
+    return {"platforms": out}
