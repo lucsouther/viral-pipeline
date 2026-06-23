@@ -225,3 +225,31 @@ exclude `.env` and `*.db`.
 - Scraping public data is broadly defensible but violates the platforms' ToS;
   this tool is for internal trend research, and output informs original content
   rather than verbatim copying of any specific creator's work.
+
+## 16. Implementation status & deviations from this spec (current)
+
+This document is the **original spec**. The pipeline has since been built (M1–M9) and
+materially evolved. For *how it works today* the source of truth is
+[`ARCHITECTURE.md`](./ARCHITECTURE.md); for what's done/next see [`roadmap.md`](./roadmap.md).
+Key deviations from the sections above:
+
+- **§6 Scoring — replaced.** No longer an additive weighted sum led by lifetime
+  `views_per_follower`. Now: a **success × fit** model — `composite = virality × relevance`,
+  where `virality` is the weighted average (over the signals a post actually has) of
+  time-normalized **`reach_rate`**, **`shareability`**, **`engagement_velocity`**, and
+  **`engagement_rate`**. `relevance` is a *multiplier* (can't manufacture a score for a dead
+  post); recency is a hard window gate + `posted_at` tiebreaker, not a weight.
+- **§10 Digest — split per platform.** Separate TikTok and Instagram digests (CSV + HTML +
+  **two separate Slack messages**, top 5 most viral each, hook-led, unfurl disabled). Added a
+  **success floor** (engagement ≥ 50 OR views ≥ 1000) and a **≥2-keyword-match relevance gate**
+  to drop bot/off-topic posts, plus a **sleeper lane** for older standouts.
+- **§9 Recency — added.** A 14-day `posted_at` gate (the spec's `days_back` is now used).
+- **§11 Config — extended** with `scoring.{min_keyword_matches, min_engagement, min_views}`,
+  `tiktok.search_terms`, and `digest.{window_days, slack_top_n, sleeper_*}`.
+- **§7 Collector** — added best-effort date filters; **removed** the *charged* TikTok
+  `oldestPostDateUnified` (recency is guaranteed by the post-collection gate instead).
+
+**Known issues / deferred (see roadmap):** Instagram hashtag data is low-quality
+(ultra-recent, low-engagement, no view counts) — fix via curated profiles + a minimum-age
+gate + Reels. Apify free credit is the current run blocker. Keep the project off iCloud-synced
+folders for local dev.

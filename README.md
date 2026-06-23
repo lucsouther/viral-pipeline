@@ -5,9 +5,8 @@ TikTok) via [Apify](https://apify.com), normalizes it into one schema, scores ea
 for **virality within a niche** (surfacing genuine outliers relative to a baseline, not
 just high raw view counts), stores results, and produces a ranked digest.
 
-- **Spec:** [`plan.md`](./plan.md) — the *what*.
-- **Build order:** [`roadmap.md`](./roadmap.md) — the *how/when*. Currently at milestone
-  **M1 (scaffold + config loader)**.
+- **Architecture (how it works now):** [`ARCHITECTURE.md`](./ARCHITECTURE.md) — start here.
+- **Spec (original):** [`plan.md`](./plan.md) · **Roadmap (done + next):** [`roadmap.md`](./roadmap.md).
 
 ## Setup
 
@@ -50,8 +49,12 @@ python run.py --platforms tiktok
 ```
 
 The run does: collect (both platforms, resilient) → normalize → upsert/dedup → score →
-write CSV + HTML digests into `out/` (gitignored). Set `SLACK_WEBHOOK_URL` to also push the
-top picks to Slack. Keep `results_limit: 2` while iterating.
+write a **separate digest per platform** (`out/digest_<platform>_<stamp>.csv` + `.html`,
+gitignored). If `SLACK_WEBHOOK_URL` is set, it posts **two Slack messages** — TikTok and
+Instagram — each the top 5 most viral. Keep `results_limit` small while iterating.
+
+> ⚠️ **Local dev:** keep this project **off iCloud-synced folders** (e.g. `~/Desktop`). iCloud
+> evicts the `.venv` and Python imports time out (Errno 60). Use e.g. `~/dev/scraper`.
 
 ### Verification
 
@@ -68,20 +71,19 @@ python tests/check_run.py         # M8 full chain + dedup-on-rerun
 
 ## Status
 
-| Milestone | What | State |
-|---|---|---|
-| M1 | Scaffold + config loader | ✅ done |
-| M2 | Collector (Instagram), inspect payload | ✅ done (8 items captured) |
-| M3 | Normalize Instagram → schema | ✅ done (`tests/check_normalize.py`) |
-| M4 | DB: model + upsert/dedup | ✅ done (`tests/check_db.py`) |
-| M5 | Add TikTok | ✅ done (`tests/check_m5.py`) |
-| M6 | Scoring | ✅ done (`tests/check_score.py`) — set real niche keywords for live runs |
-| M7 | Digest (CSV/HTML) | ✅ done (`tests/check_digest.py`) |
-| M8 | `run.py` orchestration | ✅ done (`tests/check_run.py` + live `--limit 2` run) |
-| M9 | GitHub Actions schedule | ✅ workflow written (`.github/workflows/run.yml`) — **needs a GitHub repo + `APIFY_TOKEN` secret to activate** |
+**v1 (M1–M9) complete and deployed**, plus a post-v1 quality/recency overhaul + per-platform
+split (committed + pushed). Full detail in [`roadmap.md`](./roadmap.md).
+
+**Current blockers / next up:**
+- 🔴 **Apify credit exhausted** (~$0.27) — TikTok actor can't launch; top up or wait for the
+  monthly reset.
+- 📸 **Instagram digest is usually empty** — the IG hashtag scraper returns ultra-recent,
+  low-engagement posts the success floor rejects. Highest-impact next task: scrape curated
+  profiles + add a minimum-age gate (see roadmap backlog #1).
+- 🧹 Move the project **off iCloud** for sane local dev.
 
 ## Notes
 
 - Public content only; informs original content, not verbatim copying. See `plan.md` §15.
-- v1 uses local SQLite (`viral.db`). Swap `DATABASE_URL` to Postgres for cross-run
-  baselines/dedup under scheduling (`plan.md` §9).
+- Scheduled runs use ephemeral SQLite (fresh DB each Action run). Swap `DATABASE_URL` to
+  Postgres for cross-run dedup/baselines and "new since last digest" filtering.
